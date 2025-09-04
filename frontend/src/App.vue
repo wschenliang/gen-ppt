@@ -18,6 +18,8 @@ onMounted(() => {
 </script>
 
 <style lang="scss">
+@use "@/assets/styles/variables.scss" as *;
+
 #app {
   height: 100vh;
   font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
