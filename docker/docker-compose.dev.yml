@@ -1,0 +1,174 @@
+version: '3.8'
+
+services:
+  # MySQL数据库
+  mysql:
+    image: mysql:8.0
+    container_name: gen-ppt-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: gen_ppt_root_2024
+      MYSQL_DATABASE: gen_ppt
+      MYSQL_USER: gen_ppt_user
+      MYSQL_PASSWORD: gen_ppt_pass_2024
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./init-db:/docker-entrypoint-initdb.d
+    command: --default-authentication-plugin=mysql_native_password
+    networks:
+      - gen-ppt-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      timeout: 20s
+      retries: 10
+
+  # Redis缓存
+  redis:
+    image: redis:6.2-alpine
+    container_name: gen-ppt-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - gen-ppt-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # MinIO对象存储
+  minio:
+    image: minio/minio:latest
+    container_name: gen-ppt-minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: gen_ppt_minio
+      MINIO_ROOT_PASSWORD: gen_ppt_minio_2024
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    networks:
+      - gen-ppt-network
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  # 后端API服务
+  backend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    container_name: gen-ppt-backend
+    restart: unless-stopped
+    environment:
+      - ENVIRONMENT=development
+      - DEBUG=true
+      - DATABASE_URL=mysql+asyncmy://gen_ppt_user:gen_ppt_pass_2024@mysql:3306/gen_ppt
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=gen_ppt_minio
+      - MINIO_SECRET_KEY=gen_ppt_minio_2024
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../backend/uploads:/app/uploads
+      - ../backend/generated:/app/generated
+      - ../backend/logs:/app/logs
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    networks:
+      - gen-ppt-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Celery异步任务处理器
+  celery-worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    container_name: gen-ppt-celery
+    restart: unless-stopped
+    environment:
+      - ENVIRONMENT=development
+      - DATABASE_URL=mysql+asyncmy://gen_ppt_user:gen_ppt_pass_2024@mysql:3306/gen_ppt
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis:6379/2
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+    volumes:
+      - ../backend/uploads:/app/uploads
+      - ../backend/generated:/app/generated
+      - ../backend/logs:/app/logs
+    depends_on:
+      - redis
+      - backend
+    networks:
+      - gen-ppt-network
+    command: celery -A app.tasks.celery_app worker --loglevel=info
+
+  # Celery监控
+  flower:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+    container_name: gen-ppt-flower
+    restart: unless-stopped
+    environment:
+      - CELERY_BROKER_URL=redis://redis:6379/1
+      - CELERY_RESULT_BACKEND=redis://redis:6379/2
+    ports:
+      - "5555:5555"
+    depends_on:
+      - redis
+      - celery-worker
+    networks:
+      - gen-ppt-network
+    command: celery -A app.tasks.celery_app flower --port=5555
+
+  # 前端开发服务器
+  frontend-dev:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+    container_name: gen-ppt-frontend-dev
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    networks:
+      - gen-ppt-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  mysql_data:
+  redis_data:
+  minio_data:
+
+networks:
+  gen-ppt-network:
+    driver: bridge
