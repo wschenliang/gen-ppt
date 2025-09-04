@@ -1,7 +1,8 @@
 """应用配置设置"""
 
 from typing import List, Optional, Any, Dict
-from pydantic import BaseSettings, validator, AnyHttpUrl
+from pydantic import validator, AnyHttpUrl
+from pydantic_settings import BaseSettings
 import secrets
 import os
 from pathlib import Path
